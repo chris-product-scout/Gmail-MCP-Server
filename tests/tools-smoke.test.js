@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { z } from 'zod';
 import { ALL_SCHEMAS } from '../dist/schemas.js';
 
-const EXPECTED_SCHEMA_COUNT = 25;
+const EXPECTED_SCHEMA_COUNT = 26;
 
 describe('Tool Schema Smoke Tests', () => {
     const schemaNames = Object.keys(ALL_SCHEMAS);

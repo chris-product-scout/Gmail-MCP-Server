@@ -28,6 +28,13 @@ export function collectAttachments(payload: GmailMessagePart | undefined | null)
     return attachments;
 }
 
+/** The line draft_email / update_draft append after reading the saved draft back. */
+export function formatSavedDraftAttachments(attachments: EmailAttachment[]): string {
+    return attachments.length === 0
+        ? '\nAttachments on the saved draft: none'
+        : `\nAttachments on the saved draft (${attachments.length}): ${attachments.map(a => a.filename).join(', ')}`;
+}
+
 /**
  * The text block appended after a body. Empty when there are no attachments,
  * unless showNone is set: then "Attachments: none", so a reader can tell "no

@@ -211,6 +211,7 @@ export const ALL_SCHEMAS = {
     DownloadAttachmentSchema,
     GetThreadMessagesSchema,
     ArchiveThreadSchema,
+    UnarchiveEmailsSchema,
     GetDraftsSchema,
     UpdateDraftSchema,
     DeleteDraftSchema,

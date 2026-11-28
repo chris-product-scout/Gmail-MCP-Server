@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { collectAttachments, formatAttachmentList } from '../dist/message-parts.js';
+import { collectAttachments, formatAttachmentList, formatSavedDraftAttachments } from '../dist/message-parts.js';
 
 // A draft with a text body and two PDFs, one nested inside a mixed part, the
 // shape Gmail returns for drafts.get(format: 'full').
@@ -51,5 +51,13 @@ describe('formatAttachmentList', () => {
 
     it('says "none" when asked, so a missing list is never mistaken for an omission', () => {
         assert.equal(formatAttachmentList([], { showNone: true }), '\n\nAttachments: none');
+    });
+});
+
+describe('formatSavedDraftAttachments', () => {
+    it('names the files Gmail kept on the saved draft, or says none', () => {
+        assert.equal(formatSavedDraftAttachments(collectAttachments(DRAFT_WITH_TWO_PDFS)),
+            '\nAttachments on the saved draft (2): w9.pdf, consent.pdf');
+        assert.equal(formatSavedDraftAttachments([]), '\nAttachments on the saved draft: none');
     });
 });

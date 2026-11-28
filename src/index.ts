@@ -15,7 +15,7 @@ import {createEmailMessage, createEmailWithNodemailer, parseAddressList, summari
 import { createLabel, updateLabel, deleteLabel, listLabels, findLabelByName, getOrCreateLabel, GmailLabel } from "./label-manager.js";
 import { createFilter, listFilters, getFilter, deleteFilter, filterTemplates, GmailFilterCriteria, GmailFilterAction } from "./filter-manager.js";
 import { getBodyText, type GmailMessagePart } from './body-text.js';
-import { collectAttachments, formatAttachmentList } from './message-parts.js';
+import { collectAttachments, formatAttachmentList, formatSavedDraftAttachments } from './message-parts.js';
 import { loadMultiAccountTokens, createAccountClients, filterByAllowedAccounts, resolveAccountId, type AccountClients } from './token-manager.js';
 import { isSafeModeEnabled, installSafeMode, assertSafeModeToolset, confineSafeModeWrite, buildUnarchiveRequest } from './safe-mode.js';
 import {
@@ -281,10 +281,7 @@ async function resolveReplyMetadata(gmail: any, gmailMessageId: string): Promise
 async function savedDraftAttachmentLine(gmail: any, draftId: string): Promise<string> {
     try {
         const saved = await gmail.users.drafts.get({ userId: 'me', id: draftId, format: 'full' });
-        const attachments = collectAttachments(saved.data.message?.payload as GmailMessagePart);
-        return attachments.length === 0
-            ? '\nAttachments on the saved draft: none'
-            : `\nAttachments on the saved draft (${attachments.length}): ${attachments.map(a => a.filename).join(', ')}`;
+        return formatSavedDraftAttachments(collectAttachments(saved.data.message?.payload as GmailMessagePart));
     } catch (error: any) {
         return `\nAttachments on the saved draft: could not read the draft back (${error.message}); check with get_drafts.`;
     }
