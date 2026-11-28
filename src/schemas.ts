@@ -152,6 +152,12 @@ export const ArchiveEmailsSchema = z.object({
         .describe("Exact Gmail message IDs to archive (removes only the INBOX label; max 50)"),
 });
 
+/** Safe-mode unarchive action: the mirror of ArchiveEmailsSchema; adds only INBOX. */
+export const UnarchiveEmailsSchema = z.object({
+    messageIds: z.array(z.string().min(1)).min(1).max(50)
+        .describe("Exact Gmail message IDs to move back to the inbox (adds only the INBOX label; max 50)"),
+});
+
 export const GetDraftsSchema = z.object({
     draftId: z.string().optional().describe("ID of a specific draft to retrieve with full content. Omit to list all drafts with metadata (subject, to, date)."),
     maxResults: z.number().optional().describe("Max drafts to return when listing (default 100). Ignored when draftId is provided."),

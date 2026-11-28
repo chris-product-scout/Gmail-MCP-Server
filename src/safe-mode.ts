@@ -2,8 +2,9 @@
 //
 // For untrusted deployments (e.g. a shared cloud box / autonomous agent) that
 // should be able to READ mail and CREATE/EDIT drafts, but must NEVER send,
-// delete, relabel, or change filters. Two separate, explicit opt-ins can expose
-// narrow tools: archive-only (archive_emails) and draft-delete (delete_draft).
+// delete, relabel, or change filters. Three separate, explicit opt-ins can expose
+// narrow tools: archive-only (archive_emails), unarchive-only (unarchive_emails),
+// and draft-delete (delete_draft).
 //
 // Enforcement is layered (belt + suspenders):
 //   1. installSafeMode() wraps server.registerTool so only allowlisted tools
@@ -71,6 +72,11 @@ function parseBooleanEnv(name: string, raw: string | undefined, defaultValue: bo
  * Archive opt-in: adds only archive_emails, which can remove only the INBOX
  * label from exact Gmail message IDs. It cannot send, delete, relabel, or
  * archive whole threads. It is valid only alongside GMAIL_SAFE_MODE=1.
+ *
+ * Unarchive opt-in: adds only unarchive_emails, the mirror of archive_emails. It
+ * can only add the INBOX label to exact Gmail message IDs (see
+ * buildUnarchiveRequest). It cannot send, delete, untrash, or change any other
+ * label. It is valid only alongside GMAIL_SAFE_MODE=1.
  */
 export function effectiveSafeModeAllowed(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> {
     const archiveEnabled = parseBooleanEnv(
@@ -85,10 +91,25 @@ export function effectiveSafeModeAllowed(env: NodeJS.ProcessEnv = process.env): 
     if (deleteDraftEnabled && !isSafeModeEnabled(env)) {
         throw new Error("[gmail-mcp] GMAIL_SAFE_MODE_ALLOW_DELETE_DRAFT requires GMAIL_SAFE_MODE=1; refusing to start.");
     }
+    const unarchiveEnabled = parseBooleanEnv(
+        "GMAIL_SAFE_MODE_ALLOW_UNARCHIVE", env.GMAIL_SAFE_MODE_ALLOW_UNARCHIVE, false
+    );
+    if (unarchiveEnabled && !isSafeModeEnabled(env)) {
+        throw new Error("[gmail-mcp] GMAIL_SAFE_MODE_ALLOW_UNARCHIVE requires GMAIL_SAFE_MODE=1; refusing to start.");
+    }
     const allowed = new Set(SAFE_MODE_ALLOWED);
     if (archiveEnabled) allowed.add("archive_emails");
+    if (unarchiveEnabled) allowed.add("unarchive_emails");
     if (deleteDraftEnabled) allowed.add("delete_draft");
     return allowed;
+}
+
+/**
+ * The whole Gmail request body unarchive_emails sends: exact, de-duplicated
+ * message IDs plus INBOX, and no other key. Kept pure so a test can pin it.
+ */
+export function buildUnarchiveRequest(messageIds: readonly string[]): { ids: string[]; addLabelIds: ["INBOX"] } {
+    return { ids: [...new Set(messageIds)], addLabelIds: ["INBOX"] };
 }
 
 /**

@@ -15,8 +15,9 @@ import {createEmailMessage, createEmailWithNodemailer, parseAddressList, summari
 import { createLabel, updateLabel, deleteLabel, listLabels, findLabelByName, getOrCreateLabel, GmailLabel } from "./label-manager.js";
 import { createFilter, listFilters, getFilter, deleteFilter, filterTemplates, GmailFilterCriteria, GmailFilterAction } from "./filter-manager.js";
 import { getBodyText, type GmailMessagePart } from './body-text.js';
+import { collectAttachments, formatAttachmentList } from './message-parts.js';
 import { loadMultiAccountTokens, createAccountClients, filterByAllowedAccounts, resolveAccountId, type AccountClients } from './token-manager.js';
-import { isSafeModeEnabled, installSafeMode, assertSafeModeToolset, confineSafeModeWrite } from './safe-mode.js';
+import { isSafeModeEnabled, installSafeMode, assertSafeModeToolset, confineSafeModeWrite, buildUnarchiveRequest } from './safe-mode.js';
 import {
     withAccount,
     SendEmailSchema, ReadEmailSchema, SearchEmailsSchema, ModifyEmailSchema,
@@ -24,7 +25,7 @@ import {
     DeleteLabelSchema, GetOrCreateLabelSchema, BatchModifyEmailsSchema, BatchDeleteEmailsSchema,
     BatchReadEmailsSchema, CreateFilterSchema, ListFiltersSchema, GetFilterSchema,
     DeleteFilterSchema, CreateFilterFromTemplateSchema, DownloadAttachmentSchema,
-    GetThreadMessagesSchema, ArchiveThreadSchema, ArchiveEmailsSchema, GetDraftsSchema, UpdateDraftSchema,
+    GetThreadMessagesSchema, ArchiveThreadSchema, ArchiveEmailsSchema, UnarchiveEmailsSchema, GetDraftsSchema, UpdateDraftSchema,
     DeleteDraftSchema, SendDraftSchema,
 } from './schemas.js';
 
@@ -35,14 +36,6 @@ const CONFIG_DIR = path.join(os.homedir(), '.gmail-mcp');
 const OAUTH_PATH = process.env.GMAIL_OAUTH_PATH || path.join(CONFIG_DIR, 'gcp-oauth.keys.json');
 const CREDENTIALS_PATH = process.env.GMAIL_CREDENTIALS_PATH || path.join(CONFIG_DIR, 'credentials.json');
 const GMAIL_TOKEN_PATH = process.env.GMAIL_TOKEN_PATH || CREDENTIALS_PATH;
-
-// Type definitions for Gmail API responses
-interface EmailAttachment {
-    id: string;
-    filename: string;
-    mimeType: string;
-    size: number;
-}
 
 // OAuth2 configuration
 let oauth2Client: OAuth2Client;
@@ -283,6 +276,20 @@ async function resolveReplyMetadata(gmail: any, gmailMessageId: string): Promise
     };
 }
 
+// After a draft is saved, read it back from Gmail and list the files actually on
+// it, so a caller never reports an attachment Gmail didn't keep.
+async function savedDraftAttachmentLine(gmail: any, draftId: string): Promise<string> {
+    try {
+        const saved = await gmail.users.drafts.get({ userId: 'me', id: draftId, format: 'full' });
+        const attachments = collectAttachments(saved.data.message?.payload as GmailMessagePart);
+        return attachments.length === 0
+            ? '\nAttachments on the saved draft: none'
+            : `\nAttachments on the saved draft (${attachments.length}): ${attachments.map(a => a.filename).join(', ')}`;
+    } catch (error: any) {
+        return `\nAttachments on the saved draft: could not read the draft back (${error.message}); check with get_drafts.`;
+    }
+}
+
 // Shared email action handler for send_email and draft_email
 async function handleEmailAction(action: "send" | "draft", validatedArgs: any, gmail: any) {
     let message: string;
@@ -341,7 +348,8 @@ async function handleEmailAction(action: "send" | "draft", validatedArgs: any, g
                 userId: 'me',
                 requestBody: { message: messageRequest },
             });
-            return { content: [{ type: "text" as const, text: `Email draft created successfully with ID: ${response.data.id}` }] };
+            const attachmentLine = await savedDraftAttachmentLine(gmail, response.data.id);
+            return { content: [{ type: "text" as const, text: `Email draft created successfully with ID: ${response.data.id}${attachmentLine}` }] };
         }
     } catch (error: any) {
         if (validatedArgs.attachments && validatedArgs.attachments.length > 0) {
@@ -394,7 +402,7 @@ async function main() {
     });
 
     server.registerTool("get_drafts", {
-        description: "Get drafts. With draftId: returns full content. Without draftId: lists all drafts with subject, recipients, and date.",
+        description: "Get drafts. With draftId: returns full content, ending with the draft's attachment list (\"Attachments: none\" when it has none). Without draftId: lists all drafts with subject, recipients, and date.",
         inputSchema: withAccount(GetDraftsSchema.shape),
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     }, async (args) => {
@@ -410,8 +418,9 @@ async function main() {
             const cc = headers.find((h: any) => h.name?.toLowerCase() === 'cc')?.value || '';
             const date = headers.find((h: any) => h.name?.toLowerCase() === 'date')?.value || '';
             const body = getBodyText(message?.payload as GmailMessagePart || {});
+            const attachmentInfo = formatAttachmentList(collectAttachments(message?.payload as GmailMessagePart), { showNone: true });
             return {
-                content: [{ type: "text" as const, text: `Draft ID: ${response.data.id}\nMessage ID: ${message?.id || ''}\nThread ID: ${message?.threadId || ''}\nSubject: ${subject}\nFrom: ${from}\nTo: ${to}${cc ? `\nCc: ${cc}` : ''}\nDate: ${date}\n\n${body}` }],
+                content: [{ type: "text" as const, text: `Draft ID: ${response.data.id}\nMessage ID: ${message?.id || ''}\nThread ID: ${message?.threadId || ''}\nSubject: ${subject}\nFrom: ${from}\nTo: ${to}${cc ? `\nCc: ${cc}` : ''}\nDate: ${date}\n\n${body}${attachmentInfo}` }],
             };
         } else {
             const listResponse = await gmail.users.drafts.list({
@@ -486,7 +495,8 @@ async function main() {
             userId: 'me', id: args.draftId,
             requestBody: { id: args.draftId, message: messageRequest },
         });
-        return { content: [{ type: "text" as const, text: `Draft ${response.data.id} updated successfully.` }] };
+        const attachmentLine = await savedDraftAttachmentLine(gmail, response.data.id || args.draftId);
+        return { content: [{ type: "text" as const, text: `Draft ${response.data.id} updated successfully.${attachmentLine}` }] };
     });
 
     server.registerTool("delete_draft", {
@@ -529,25 +539,7 @@ async function main() {
         const threadId = response.data.threadId || '';
         const body = getBodyText(response.data.payload as GmailMessagePart || {});
 
-        const attachments: EmailAttachment[] = [];
-        const processAttachmentParts = (part: GmailMessagePart, partPath: string = '') => {
-            if (part.body && part.body.attachmentId) {
-                attachments.push({
-                    id: part.body.attachmentId,
-                    filename: part.filename || `attachment-${part.body.attachmentId}`,
-                    mimeType: part.mimeType || 'application/octet-stream',
-                    size: part.body.size || 0,
-                });
-            }
-            if (part.parts) {
-                part.parts.forEach((subpart: GmailMessagePart) => processAttachmentParts(subpart, `${partPath}/parts`));
-            }
-        };
-        if (response.data.payload) processAttachmentParts(response.data.payload as GmailMessagePart);
-
-        const attachmentInfo = attachments.length > 0 ?
-            `\n\nAttachments (${attachments.length}):\n` +
-            attachments.map(a => `- ${a.filename} (${a.mimeType}, ${Math.round(a.size/1024)} KB, ID: ${a.id})`).join('\n') : '';
+        const attachmentInfo = formatAttachmentList(collectAttachments(response.data.payload as GmailMessagePart));
 
         return {
             content: [{ type: "text" as const, text: `Thread ID: ${threadId}\nSubject: ${subject}\nFrom: ${from}\nTo: ${to}${cc ? `\nCc: ${cc}` : ''}${replyTo ? `\nReply-To: ${replyTo}` : ''}\nDate: ${date}\n\n${body}${attachmentInfo}` }],
@@ -848,7 +840,8 @@ Get the threadId from read_email output (shown as "Thread ID: ...").`,
     });
 
     // This safe-mode opt-in accepts exact message IDs and has no caller-controlled
-    // labels or thread scope. It is the only mutation that may be allowlisted.
+    // labels or thread scope. It, unarchive_emails, and delete_draft are the only
+    // mutations that may be allowlisted (each behind its own opt-in).
     server.registerTool("archive_emails", {
         description: "Archives exact Gmail messages by removing only their INBOX label (max 50). It cannot delete, send, relabel, or archive an entire thread.",
         inputSchema: withAccount(ArchiveEmailsSchema.shape),
@@ -861,6 +854,19 @@ Get the threadId from read_email output (shown as "Thread ID: ...").`,
             requestBody: { ids: messageIds, removeLabelIds: ['INBOX'] },
         });
         return { content: [{ type: "text" as const, text: `Archived ${messageIds.length} exact message(s) by removing only the INBOX label.` }] };
+    });
+
+    // Safe-mode opt-in mirror of archive_emails: exact message IDs, and the request
+    // body is fixed by buildUnarchiveRequest (adds INBOX, nothing else).
+    server.registerTool("unarchive_emails", {
+        description: "Unarchive (move back to inbox) exact Gmail messages by adding only their INBOX label (max 50). Use to undo archive_emails. It cannot delete, send, untrash, unspam, or change any other label; a message in Trash or Spam stays there.",
+        inputSchema: withAccount(UnarchiveEmailsSchema.shape),
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    }, async (args) => {
+        const { gmail } = getClients(args.account);
+        const requestBody = buildUnarchiveRequest(args.messageIds);
+        await gmail.users.messages.batchModify({ userId: 'me', requestBody });
+        return { content: [{ type: "text" as const, text: `Moved ${requestBody.ids.length} exact message(s) back to the inbox by adding only the INBOX label.` }] };
     });
 
     // ── Label Tools ─────────────────────────────────────────────────

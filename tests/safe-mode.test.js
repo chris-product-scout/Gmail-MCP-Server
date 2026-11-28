@@ -13,6 +13,7 @@ import {
     installSafeMode,
     assertSafeModeToolset,
     confineSafeModeWrite,
+    buildUnarchiveRequest,
 } from '../dist/safe-mode.js';
 
 const EXPECTED_BASE = [
@@ -25,6 +26,8 @@ const EXPECTED_DELETE_DRAFT = [...EXPECTED_BASE, 'delete_draft'].sort();
 const SAFE_ENV = { GMAIL_SAFE_MODE: '1' };
 const DELETE_DRAFT_ENV = { GMAIL_SAFE_MODE: '1', GMAIL_SAFE_MODE_ALLOW_DELETE_DRAFT: '1' };
 const ARCHIVE_ENV = { GMAIL_SAFE_MODE: '1', GMAIL_SAFE_MODE_ALLOW_ARCHIVE: '1' };
+const UNARCHIVE_ENV = { GMAIL_SAFE_MODE: '1', GMAIL_SAFE_MODE_ALLOW_UNARCHIVE: '1' };
+const EXPECTED_UNARCHIVE = [...EXPECTED_BASE, 'unarchive_emails'].sort();
 
 function fakeServer() {
     const registered = [];
@@ -91,6 +94,45 @@ describe('draft-delete opt-in policy', () => {
     it('rejects invalid values and the opt-in without safe mode', () => {
         assert.throws(() => effectiveSafeModeAllowed({ ...SAFE_ENV, GMAIL_SAFE_MODE_ALLOW_DELETE_DRAFT: 'maybe' }), /Invalid GMAIL_SAFE_MODE_ALLOW_DELETE_DRAFT/);
         assert.throws(() => effectiveSafeModeAllowed({ GMAIL_SAFE_MODE_ALLOW_DELETE_DRAFT: '1' }), /requires GMAIL_SAFE_MODE=1/);
+    });
+});
+
+describe('unarchive-only opt-in policy', () => {
+    it('adds exactly unarchive_emails in safe mode, and nothing broader', () => {
+        assert.deepEqual([...effectiveSafeModeAllowed(UNARCHIVE_ENV)].sort(), EXPECTED_UNARCHIVE);
+        assert.deepEqual([...effectiveSafeModeAllowed({ ...SAFE_ENV, GMAIL_SAFE_MODE_ALLOW_UNARCHIVE: '"1"' })].sort(), EXPECTED_UNARCHIVE);
+        for (const name of SAFE_MODE_FORBIDDEN) {
+            assert.ok(!effectiveSafeModeAllowed(UNARCHIVE_ENV).has(name), `${name} must not be unarchive-allowlisted`);
+        }
+        assert.ok(!SAFE_MODE_FORBIDDEN.has('unarchive_emails'));
+    });
+
+    it('stays off by default, including when archive is on', () => {
+        assert.ok(!effectiveSafeModeAllowed(SAFE_ENV).has('unarchive_emails'));
+        assert.ok(!effectiveSafeModeAllowed(ARCHIVE_ENV).has('unarchive_emails'));
+        assert.ok(!effectiveSafeModeAllowed({ ...SAFE_ENV, GMAIL_SAFE_MODE_ALLOW_UNARCHIVE: '0' }).has('unarchive_emails'));
+        const both = effectiveSafeModeAllowed({ ...ARCHIVE_ENV, GMAIL_SAFE_MODE_ALLOW_UNARCHIVE: '1' });
+        assert.deepEqual([...both].sort(), [...EXPECTED_BASE, 'archive_emails', 'unarchive_emails'].sort());
+    });
+
+    it('rejects invalid values and the opt-in without safe mode', () => {
+        assert.throws(() => effectiveSafeModeAllowed({ ...SAFE_ENV, GMAIL_SAFE_MODE_ALLOW_UNARCHIVE: 'maybe' }), /Invalid GMAIL_SAFE_MODE_ALLOW_UNARCHIVE/);
+        assert.throws(() => effectiveSafeModeAllowed({ GMAIL_SAFE_MODE_ALLOW_UNARCHIVE: '1' }), /requires GMAIL_SAFE_MODE=1/);
+    });
+
+    it('registers unarchive_emails only with the opt-in', () => {
+        const server = fakeServer();
+        installSafeMode(server, UNARCHIVE_ENV);
+        for (const name of ['read_email', 'unarchive_emails', 'archive_emails', 'modify_email', 'batch_modify_emails']) {
+            server.registerTool(name, {}, async () => ({}));
+        }
+        assert.deepEqual(server.registered.sort(), ['read_email', 'unarchive_emails']);
+    });
+
+    it('builds a request that only adds INBOX to exact, de-duplicated IDs', () => {
+        const request = buildUnarchiveRequest(['m1', 'm2', 'm1']);
+        assert.deepEqual(request, { ids: ['m1', 'm2'], addLabelIds: ['INBOX'] });
+        assert.deepEqual(Object.keys(request).sort(), ['addLabelIds', 'ids']);
     });
 });
 
