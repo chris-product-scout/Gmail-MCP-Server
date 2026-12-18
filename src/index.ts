@@ -15,7 +15,7 @@ import {createEmailMessage, createEmailWithNodemailer, parseAddressList, summari
 import { createLabel, updateLabel, deleteLabel, listLabels, findLabelByName, getOrCreateLabel, GmailLabel } from "./label-manager.js";
 import { createFilter, listFilters, getFilter, deleteFilter, filterTemplates, GmailFilterCriteria, GmailFilterAction } from "./filter-manager.js";
 import { getBodyText, type GmailMessagePart } from './body-text.js';
-import { collectAttachments, formatAttachmentList, formatSavedDraftAttachments } from './message-parts.js';
+import { collectAttachments, formatAttachmentList, formatSavedDraftAttachments, messageStatus } from './message-parts.js';
 import { loadMultiAccountTokens, createAccountClients, filterByAllowedAccounts, resolveAccountId, type AccountClients } from './token-manager.js';
 import { isSafeModeEnabled, installSafeMode, assertSafeModeToolset, confineSafeModeWrite, buildUnarchiveRequest } from './safe-mode.js';
 import {
@@ -519,7 +519,7 @@ async function main() {
     // ── Read & Search Tools ─────────────────────────────────────────
 
     server.registerTool("read_email", {
-        description: "Retrieves the content of a specific email",
+        description: "Retrieves the content of a specific email. Status is DRAFT (not sent), SENT, RECEIVED, or unknown; a DRAFT has not gone out, even though it has a date and recipients.",
         inputSchema: withAccount(ReadEmailSchema.shape),
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     }, async (args) => {
@@ -539,12 +539,12 @@ async function main() {
         const attachmentInfo = formatAttachmentList(collectAttachments(response.data.payload as GmailMessagePart));
 
         return {
-            content: [{ type: "text" as const, text: `Thread ID: ${threadId}\nSubject: ${subject}\nFrom: ${from}\nTo: ${to}${cc ? `\nCc: ${cc}` : ''}${replyTo ? `\nReply-To: ${replyTo}` : ''}\nDate: ${date}\n\n${body}${attachmentInfo}` }],
+            content: [{ type: "text" as const, text: `Thread ID: ${threadId}\nStatus: ${messageStatus(response.data.labelIds)}\nSubject: ${subject}\nFrom: ${from}\nTo: ${to}${cc ? `\nCc: ${cc}` : ''}${replyTo ? `\nReply-To: ${replyTo}` : ''}\nDate: ${date}\n\n${body}${attachmentInfo}` }],
         };
     });
 
     server.registerTool("search_emails", {
-        description: "Searches for emails using Gmail search syntax",
+        description: "Searches for emails using Gmail search syntax. Results can include unsent drafts. Status is DRAFT (not sent), SENT, RECEIVED, or unknown; a DRAFT has not gone out, even though it has a date and recipients.",
         inputSchema: withAccount(SearchEmailsSchema.shape),
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     }, async (args) => {
@@ -558,6 +558,7 @@ async function main() {
                 const headers = detail.data.payload?.headers || [];
                 return {
                     id: msg.id,
+                    status: messageStatus(detail.data.labelIds),
                     subject: headers.find((h: any) => h.name === 'Subject')?.value || '',
                     from: headers.find((h: any) => h.name === 'From')?.value || '',
                     date: headers.find((h: any) => h.name === 'Date')?.value || '',
@@ -566,7 +567,7 @@ async function main() {
         );
 
         return {
-            content: [{ type: "text" as const, text: results.map(r => `ID: ${r.id}\nSubject: ${r.subject}\nFrom: ${r.from}\nDate: ${r.date}\n`).join('\n') }],
+            content: [{ type: "text" as const, text: results.map(r => `ID: ${r.id}\nStatus: ${r.status}\nSubject: ${r.subject}\nFrom: ${r.from}\nDate: ${r.date}\n`).join('\n') }],
         };
     });
 
@@ -577,7 +578,7 @@ Use this tool when you need to find all related messages in a conversation threa
 
 Common use case: After reading an email with read_email (which returns Thread ID), use this tool to get all messages in that thread, then use batch_modify_emails to archive them all.
 
-Returns: Message ID, subject, sender, To, Cc (when present) and date for each message in the thread.`,
+Returns: Message ID, status, subject, sender, To, Cc (when present) and date for each message in the thread, unsent drafts included. Status is DRAFT (not sent), SENT, RECEIVED, or unknown; a DRAFT has not gone out, even though it has a date and recipients.`,
         inputSchema: withAccount(GetThreadMessagesSchema.shape),
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     }, async (args) => {
@@ -592,11 +593,11 @@ Returns: Message ID, subject, sender, To, Cc (when present) and date for each me
             }
 
             const results = messages.map((msg: any) => {
-                return { id: msg.id, threadId: msg.threadId, ...summarizeMessageHeaders(msg.payload?.headers) };
+                return { id: msg.id, threadId: msg.threadId, status: messageStatus(msg.labelIds), ...summarizeMessageHeaders(msg.payload?.headers) };
             });
 
             return {
-                content: [{ type: "text" as const, text: `Found ${results.length} message(s) in thread:\n\n` + results.map((r: any) => `ID: ${r.id}\nSubject: ${r.subject}\nFrom: ${r.from}\nTo: ${r.to}${r.cc ? `\nCc: ${r.cc}` : ''}\nDate: ${r.date}`).join('\n\n') }],
+                content: [{ type: "text" as const, text: `Found ${results.length} message(s) in thread:\n\n` + results.map((r: any) => `ID: ${r.id}\nStatus: ${r.status}\nSubject: ${r.subject}\nFrom: ${r.from}\nTo: ${r.to}${r.cc ? `\nCc: ${r.cc}` : ''}\nDate: ${r.date}`).join('\n\n') }],
             };
         } catch (error: any) {
             if (error.code === 404) {
@@ -613,7 +614,7 @@ Returns: Message ID, subject, sender, To, Cc (when present) and date for each me
 
 Use this instead of calling read_email in a loop. Fetches up to 100 emails in 1-2 HTTP requests.
 
-Returns JSON array of {id, threadId, subject, from, to, cc, date, body, truncated} objects (to and cc are '' when the header is absent).
+Returns JSON array of {id, threadId, status, subject, from, to, cc, date, body, truncated} objects (to and cc are '' when the header is absent). Status is DRAFT (not sent), SENT, RECEIVED, or unknown; a DRAFT has not gone out, even though it has a date and recipients.
 Use output_path to write results to a file (recommended for 20+ emails to avoid token overflow).
 
 Pairs with search_emails: first search to get IDs, then batch_read to get bodies.`,
@@ -631,7 +632,7 @@ Pairs with search_emails: first search to get IDs, then batch_read to get bodies
             return { content: [{ type: "text" as const, text: "Maximum 100 message IDs per call." }] };
         }
 
-        const allResults: Array<{ id: string; threadId: string; subject: string; from: string; to: string; cc: string; date: string; body: string; truncated: boolean }> = [];
+        const allResults: Array<{ id: string; threadId: string; status: string; subject: string; from: string; to: string; cc: string; date: string; body: string; truncated: boolean }> = [];
         const failures: Array<{ id: string; error: string }> = [];
 
         async function executeBatch(batchIds: string[]) {
@@ -668,7 +669,7 @@ Pairs with search_emails: first search to get IDs, then batch_read to get bodies
                 const headers = msgData.payload?.headers || [];
                 const { subject, from, to, cc, date } = summarizeMessageHeaders(headers);
                 const rawBody = getBodyText(msgData.payload as GmailMessagePart || {}, maxBodyLength);
-                successes.push({ id: msgData.id, threadId: msgData.threadId || '', subject, from, to, cc, date, body: rawBody, truncated: maxBodyLength > 0 && rawBody.length > maxBodyLength });
+                successes.push({ id: msgData.id, threadId: msgData.threadId || '', status: messageStatus(msgData.labelIds), subject, from, to, cc, date, body: rawBody, truncated: maxBodyLength > 0 && rawBody.length > maxBodyLength });
             }
 
             const knownIds = new Set([...successIds, ...hardFailures.map(f => f.id), ...retryIds.filter(id => id !== 'unknown')]);

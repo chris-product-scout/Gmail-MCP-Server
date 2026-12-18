@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { collectAttachments, formatAttachmentList, formatSavedDraftAttachments } from '../dist/message-parts.js';
+import { collectAttachments, formatAttachmentList, formatSavedDraftAttachments, messageStatus } from '../dist/message-parts.js';
 
 // A draft with a text body and two PDFs, one nested inside a mixed part, the
 // shape Gmail returns for drafts.get(format: 'full').
@@ -23,6 +23,27 @@ const DRAFT_WITH_TWO_PDFS = {
         },
     ],
 };
+
+describe('messageStatus', () => {
+    it('marks a draft, a sent message and a received message', () => {
+        assert.equal(messageStatus(['DRAFT']), 'DRAFT (not sent)');
+        assert.equal(messageStatus(['SENT']), 'SENT');
+        assert.equal(messageStatus(['INBOX', 'UNREAD', 'CATEGORY_PERSONAL']), 'RECEIVED');
+    });
+
+    it('never calls a draft sent, whatever other labels it has', () => {
+        assert.equal(messageStatus(['SENT', 'INBOX', 'DRAFT']), 'DRAFT (not sent)');
+    });
+
+    it('marks mail Chris sent to himself as sent', () => {
+        assert.equal(messageStatus(['SENT', 'INBOX']), 'SENT');
+    });
+
+    it('says unknown when Gmail returns no labels', () => {
+        assert.equal(messageStatus(undefined), 'unknown');
+        assert.equal(messageStatus([]), 'unknown');
+    });
+});
 
 describe('collectAttachments', () => {
     it('finds attachments at any depth, in order', () => {
